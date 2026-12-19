@@ -102,15 +102,11 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   bool _showingPermissionReminder = false;
   bool _showingSimSetupReminder = false;
   bool _automaticPermissionAttempted = false;
+  bool _batteryPromptAttempted = false;
   bool _launchInitialized = false;
 
-  static const _titles = ['Overview', 'Call history', 'App usage', 'Device'];
-  static const _pages = [
-    HomeDashboard(),
-    CallHistoryScreen(),
-    AppUsageScreen(),
-    DeviceScreen(),
-  ];
+  static const _titles = ['Overview', 'Call history', 'Device'];
+  static const _pages = [HomeDashboard(), CallHistoryScreen(), DeviceScreen()];
 
   @override
   void initState() {
@@ -153,14 +149,12 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   Future<void> _continueLaunchSetup() async {
     final status = ActivityBridge.instance.status.value;
     final callPermissionMissing = status['callLogPermission'] == false;
-    final usagePermissionMissing = status['usageAccessPermission'] == false;
-    if (callPermissionMissing || usagePermissionMissing) {
+    if (callPermissionMissing) {
       if (!_automaticPermissionAttempted) {
         _automaticPermissionAttempted = true;
         await _enableRequiredPermissions(context);
         final updatedStatus = ActivityBridge.instance.status.value;
-        if (updatedStatus['callLogPermission'] == true &&
-            updatedStatus['usageAccessPermission'] == true) {
+        if (updatedStatus['callLogPermission'] == true) {
           await _showSimSetupReminderIfNeeded();
         }
       } else {
@@ -168,8 +162,12 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
       }
       return;
     }
-    if (status['callLogPermission'] == true &&
-        status['usageAccessPermission'] == true) {
+    if (status['callLogPermission'] == true) {
+      if (status['batteryOptimizationIgnored'] == false &&
+          !_batteryPromptAttempted) {
+        _batteryPromptAttempted = true;
+        await ActivityBridge.instance.requestBatteryExemption();
+      }
       await _showSimSetupReminderIfNeeded();
     }
   }
@@ -177,10 +175,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   Future<void> _showPermissionReminderIfNeeded() async {
     final status = ActivityBridge.instance.status.value;
     final callPermissionMissing = status['callLogPermission'] == false;
-    final usagePermissionMissing = status['usageAccessPermission'] == false;
-    if ((!callPermissionMissing && !usagePermissionMissing) ||
-        _showingPermissionReminder ||
-        !mounted) {
+    if (!callPermissionMissing || _showingPermissionReminder || !mounted) {
       return;
     }
 
@@ -190,7 +185,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
       builder: (dialogContext) => AlertDialog(
         title: const Text('Permissions needed'),
         content: const Text(
-          'Activity sync needs Call Log and Usage Access permissions. '
+          'Call sync needs Call Log and Phone permissions. '
           'Android may require Settings to enable them. If Android blocks '
           'Call Log as a restricted permission, open Sunset app info, tap '
           'the three-dot menu, and allow restricted settings before retrying.',
@@ -319,11 +314,6 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
             label: 'Calls',
           ),
           NavigationDestination(
-            icon: Icon(Icons.bar_chart_outlined),
-            selectedIcon: Icon(Icons.bar_chart),
-            label: 'Usage',
-          ),
-          NavigationDestination(
             icon: Icon(Icons.smartphone_outlined),
             selectedIcon: Icon(Icons.smartphone),
             label: 'Device',
@@ -359,7 +349,6 @@ class HomeDashboard extends StatelessWidget {
               'No recent call records matched the selected company SIM slot',
             );
         final lastSuccess = status['lastSuccess'] as String? ?? '';
-        final usageAccess = status['usageAccessPermission'];
 
         final simSubtitle = simNumber.isEmpty
             ? 'Company number not set'
@@ -379,16 +368,6 @@ class HomeDashboard extends StatelessWidget {
             ? 'Connected'
             : matched == false
             ? 'Not linked'
-            : 'Checking';
-        final usageSubtitle = usageAccess == true
-            ? 'Permission enabled'
-            : usageAccess == false
-            ? 'Enable Usage Access in Android Settings'
-            : 'Permission status not checked';
-        final usageStatus = usageAccess == true
-            ? 'Enabled'
-            : usageAccess == false
-            ? 'Setup needed'
             : 'Checking';
         final syncStatus = lastSuccess.isEmpty
             ? 'Not synced'
@@ -420,30 +399,13 @@ class HomeDashboard extends StatelessWidget {
             const SizedBox(height: 20),
             const _SectionHeading(title: 'Today'),
             const SizedBox(height: 12),
-            Row(
-              children: const [
-                Expanded(
-                  child: _MetricCard(
-                    icon: Icons.call_outlined,
-                    label: 'Calls',
-                    value: '--',
-                    detail: 'Visible to admins only',
-                    tint: Color(0xFFFFEFED),
-                    iconColor: Color(0xFFD84C43),
-                  ),
-                ),
-                SizedBox(width: 12),
-                Expanded(
-                  child: _MetricCard(
-                    icon: Icons.timelapse_outlined,
-                    label: 'App usage',
-                    value: '--',
-                    detail: 'Visible to admins only',
-                    tint: Color(0xFFEAF6F2),
-                    iconColor: Color(0xFF187743),
-                  ),
-                ),
-              ],
+            _MetricCard(
+              icon: Icons.call_outlined,
+              label: 'Calls',
+              value: '${status['callsToday'] ?? 0}',
+              detail: 'Today · company SIM',
+              tint: Color(0xFFFFEFED),
+              iconColor: Color(0xFFD84C43),
             ),
             const SizedBox(height: 22),
             const _SectionHeading(title: 'Device readiness'),
@@ -454,14 +416,6 @@ class HomeDashboard extends StatelessWidget {
               subtitle: simSubtitle,
               status: simStatus,
               onTap: () => _push(context, 'SIM information'),
-            ),
-            const SizedBox(height: 10),
-            _StatusTile(
-              icon: Icons.insights_outlined,
-              title: 'Usage Access',
-              subtitle: usageSubtitle,
-              status: usageStatus,
-              onTap: () => _push(context, 'Permission status'),
             ),
             const SizedBox(height: 10),
             _StatusTile(
@@ -501,6 +455,7 @@ class CallHistoryScreen extends StatelessWidget {
                 ? 'Not selected'
                 : 'Selected',
           ),
+          ('Calls today', '${status['callsToday'] ?? 0}'),
           ('Calls waiting to sync', '${status['pendingCalls'] ?? 0}'),
           ('Calls accepted by server', '${status['syncedCalls'] ?? 0}'),
           ('Last call sync', _statusTime(status['lastCallSyncAt'])),
@@ -521,49 +476,6 @@ class CallHistoryScreen extends StatelessWidget {
               onPressed: () => _push(context, 'Settings'),
               icon: const Icon(Icons.settings_outlined),
               label: const Text('Check company SIM setup'),
-            ),
-            OutlinedButton.icon(
-              onPressed: () => _push(context, 'Synchronization status'),
-              icon: const Icon(Icons.sync),
-              label: const Text('View sync status'),
-            ),
-          ],
-        );
-      },
-    );
-  }
-}
-
-class AppUsageScreen extends StatelessWidget {
-  const AppUsageScreen({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    return ValueListenableBuilder<Map<String, dynamic>>(
-      valueListenable: ActivityBridge.instance.status,
-      builder: (context, status, _) {
-        return ListView(
-          padding: const EdgeInsets.all(20),
-          children: [
-            const _InfoPanel(
-              icon: Icons.bar_chart_outlined,
-              title: 'Usage reports are admin-only',
-              description: 'App names and usage durations are sent securely to the company dashboard. They are not displayed in this employee app.',
-            ),
-            const SizedBox(height: 16),
-            const _UsagePermissionCard(),
-            const SizedBox(height: 12),
-            _InfoRows(
-              rows: [
-                ('Last usage sync', _statusTime(status['lastUsageSyncAt'])),
-                ('Overall sync', _statusTime(status['lastSuccess'])),
-              ],
-            ),
-            const SizedBox(height: 16),
-            FilledButton.icon(
-              onPressed: () => _push(context, 'Permission status'),
-              icon: const Icon(Icons.security_outlined),
-              label: const Text('Check Usage Access'),
             ),
             OutlinedButton.icon(
               onPressed: () => _push(context, 'Synchronization status'),
@@ -627,7 +539,7 @@ class DeviceScreen extends StatelessWidget {
         _MenuTile(
           icon: Icons.security_outlined,
           title: 'Permission status',
-          subtitle: 'Usage Access and collection permissions',
+          subtitle: 'Call log and phone permissions',
           onTap: () => _push(context, 'Permission status'),
         ),
         _MenuTile(
@@ -657,10 +569,10 @@ class DetailScreen extends StatelessWidget {
     final isLogin = title == 'Employee sign in';
     final description = switch (title) {
       'SIM information' => 'The API matches this number to the employee record. For call uploads, Android must also identify the active subscription and call phone-account ID; calls that cannot be verified are skipped.',
-      'Permission status' => 'Call-log access requires Android runtime permission. Usage Access must be enabled manually in Android Settings. Permission changes are reported with the next API request.',
+      'Permission status' => 'Call-log access requires Android runtime permission. Permission changes are reported with the next API request.',
       'Synchronization status' => 'View the locally queued call records, last attempt, last successful sync, and the most recent API or collection error.',
       'Employee profile' => 'No employee is signed in. Your profile and registered devices will appear here after authentication is connected.',
-      'Settings' => 'Company monitoring disclosure: when enabled by your organization, this app is intended to report verified company-SIM call records and app usage statistics from this company device. It does not collect message content, passwords, browsing history, screenshots, or recordings.',
+      'Settings' => 'Company monitoring disclosure: when enabled by your organization, this app is intended to report verified company-SIM call records from this company device. It does not collect message content, passwords, browsing history, screenshots, or recordings.',
       _ => 'Sign in is not connected because the company authentication API has not been provided. No account information is sent from this screen.',
     };
 
@@ -697,15 +609,13 @@ class DetailScreen extends StatelessWidget {
                     label: const Text('Set up permissions'),
                   ),
                   const SizedBox(height: 8),
-                  const Text(
-                    'Tap once to allow call access, then turn on Usage Access in the screen that opens and return here.',
-                  ),
+                  const Text('Tap once to allow call log and phone access.'),
                   const SizedBox(height: 12),
                   ValueListenableBuilder<Map<String, dynamic>>(
                     valueListenable: ActivityBridge.instance.status,
                     builder: (context, status, _) => Text(
                       'Call log: ${status['callLogPermission'] == true ? 'Enabled' : 'Not enabled'} · '
-                      'Usage Access: ${status['usageAccessPermission'] == true ? 'Enabled' : 'Not enabled'}',
+                      'Background sync: ${status['batteryOptimizationIgnored'] == true ? 'Unrestricted' : 'May be delayed'}',
                       style: Theme.of(context).textTheme.bodyMedium,
                     ),
                   ),
@@ -1376,63 +1286,12 @@ class _PrivacyNote extends StatelessWidget {
           SizedBox(width: 10),
           Expanded(
             child: Text(
-              'Activity reporting is limited to company-device usage and verified company SIM calls. Private content is not collected.',
+              'Activity reporting is limited to verified company SIM calls. Private content is not collected.',
               style: TextStyle(color: _muted, fontSize: 12, height: 1.45),
             ),
           ),
         ],
       ),
-    );
-  }
-}
-
-class _UsagePermissionCard extends StatelessWidget {
-  const _UsagePermissionCard();
-
-  @override
-  Widget build(BuildContext context) {
-    return ValueListenableBuilder<Map<String, dynamic>>(
-      valueListenable: ActivityBridge.instance.status,
-      builder: (context, status, _) {
-        final enabled = status['usageAccessPermission'] == true;
-        return Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: enabled ? const Color(0xFFEAF6F2) : const Color(0xFFFFF8E9),
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(
-              color: enabled
-                  ? const Color(0xFFD8EDE3)
-                  : const Color(0xFFF4E5C5),
-            ),
-          ),
-          child: Row(
-            children: [
-              Icon(
-                enabled ? Icons.check_circle_outline : Icons.info_outline,
-                color: enabled
-                    ? const Color(0xFF187743)
-                    : const Color(0xFF9A6B18),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Text(
-                  enabled
-                      ? 'Usage Access is enabled. App usage will be included in the next sync.'
-                      : 'Usage Access is not enabled. Allow it in Permission Status to report app usage.',
-                  style: TextStyle(
-                    color: enabled
-                        ? const Color(0xFF226447)
-                        : const Color(0xFF77551D),
-                    fontSize: 12,
-                    height: 1.45,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        );
-      },
     );
   }
 }
@@ -1619,10 +1478,9 @@ Future<void> _enableRequiredPermissions(BuildContext context) async {
       }
       return;
     }
-    final usageAccessGranted =
-        ActivityBridge.instance.status.value['usageAccessPermission'] == true;
-    if (!usageAccessGranted) {
-      await ActivityBridge.instance.openUsageSettings();
+    if (ActivityBridge.instance.status.value['batteryOptimizationIgnored'] ==
+        false) {
+      await ActivityBridge.instance.requestBatteryExemption();
     }
   } on PlatformException catch (error) {
     if (context.mounted) {

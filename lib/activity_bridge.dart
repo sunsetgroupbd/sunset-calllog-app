@@ -114,8 +114,8 @@ class ActivityBridge {
   Future<bool> requestCallPermission() async =>
       await _channel.invokeMethod<bool>('requestCallPermission') ?? false;
 
-  Future<void> openUsageSettings() =>
-      _channel.invokeMethod<void>('openUsageSettings');
+  Future<void> requestBatteryExemption() =>
+      _channel.invokeMethod<void>('requestBatteryExemption');
 
   Future<void> openAppSettings() =>
       _channel.invokeMethod<void>('openAppSettings');

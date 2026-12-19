@@ -98,6 +98,12 @@ internal class ActivitySyncDatabase(context: Context) :
         writableDatabase.update("calls", values, "client_id = ?", arrayOf(clientId))
     }
 
+    fun countOnDate(datePrefix: String): Int =
+        readableDatabase.rawQuery(
+            "SELECT COUNT(*) FROM calls WHERE started_at LIKE ?",
+            arrayOf("$datePrefix%"),
+        ).use { cursor -> if (cursor.moveToFirst()) cursor.getInt(0) else 0 }
+
     fun counts(): Map<String, Int> {
         val result = mutableMapOf("pending" to 0, "synced" to 0, "rejected" to 0)
         readableDatabase.rawQuery(

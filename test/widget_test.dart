@@ -18,7 +18,7 @@ void main() {
 
     expect(find.text('Your work device, at a glance'), findsOneWidget);
     expect(find.text('Add your company SIM number'), findsOneWidget);
-    expect(find.text('Visible to admins only'), findsNWidgets(2));
+    expect(find.text('Today · company SIM'), findsOneWidget);
   });
 
   testWidgets('dashboard reflects linked SIM and call verification warning', (
@@ -31,7 +31,6 @@ void main() {
       'selectedSubscriptionId': 23,
       'connectionMessage': 'Connected as Asad',
       'callLogPermission': true,
-      'usageAccessPermission': true,
       'lastSuccess': '2026-12-15T14:07:58+06:00',
       'lastError': '',
       'lastSyncWarning': '1009 call record(s) were not uploaded because the company SIM could not be verified.',
@@ -70,17 +69,6 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Check company SIM setup'), findsOneWidget);
     expect(find.text('No call records yet'), findsNothing);
-  });
-
-  testWidgets('usage tab explains reports are admin-only', (tester) async {
-    await tester.pumpWidget(const CompanyConnectApp());
-
-    await tester.tap(find.text('Usage').last);
-    await tester.pumpAndSettle();
-
-    expect(find.text('Usage reports are admin-only'), findsOneWidget);
-    expect(find.text('Check Usage Access'), findsOneWidget);
-    expect(find.text('No usage data'), findsNothing);
   });
 
   testWidgets('settings saves the company SIM and shows ping result', (
@@ -126,7 +114,6 @@ void main() {
       'employeeName': 'Employee',
       'connectionMessage': 'Connected as Employee',
       'callLogPermission': true,
-      'usageAccessPermission': true,
       'selectedSubscriptionId': null,
     };
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -216,24 +203,18 @@ void main() {
 
   testWidgets('app opening starts the missing-permission flow', (tester) async {
     var callPermissionRequests = 0;
-    var usageSettingsOpened = 0;
     var callPermissionGranted = false;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(activityChannel, (call) async {
           if (call.method == 'getStatus') {
             return {
               'callLogPermission': callPermissionGranted,
-              'usageAccessPermission': false,
             };
           }
           if (call.method == 'requestCallPermission') {
             callPermissionRequests++;
             callPermissionGranted = true;
             return true;
-          }
-          if (call.method == 'openUsageSettings') {
-            usageSettingsOpened++;
-            return null;
           }
           return null;
         });
@@ -242,7 +223,6 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(callPermissionRequests, 1);
-    expect(usageSettingsOpened, 1);
   });
 
   testWidgets('app prompts to choose company SIM after permissions are ready', (
@@ -253,7 +233,6 @@ void main() {
           if (call.method == 'getStatus') {
             return {
               'callLogPermission': true,
-              'usageAccessPermission': true,
               'simNumber': '',
               'selectedSubscriptionId': null,
             };
@@ -271,19 +250,14 @@ void main() {
     tester,
   ) async {
     var appSettingsOpened = 0;
-    var usageSettingsOpened = 0;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(activityChannel, (call) async {
           if (call.method == 'getStatus') {
-            return {'callLogPermission': false, 'usageAccessPermission': false};
+            return {'callLogPermission': false};
           }
           if (call.method == 'requestCallPermission') return false;
           if (call.method == 'openAppSettings') {
             appSettingsOpened++;
-            return null;
-          }
-          if (call.method == 'openUsageSettings') {
-            usageSettingsOpened++;
             return null;
           }
           return null;
@@ -293,7 +267,6 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(appSettingsOpened, 1);
-    expect(usageSettingsOpened, 0);
     expect(
       find.textContaining('Enable Call Log and Phone permissions'),
       findsOneWidget,

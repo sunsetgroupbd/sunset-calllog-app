@@ -69,8 +69,14 @@ class MainActivity : FlutterActivity() {
                         ActivitySyncService.status(applicationContext)
                     }
                     "requestCallPermission" -> requestCallPermission(result)
-                    "openUsageSettings" -> {
-                        startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                    "requestBatteryExemption" -> {
+                        if (!ActivitySyncService.batteryOptimizationIgnored(applicationContext)) {
+                            startActivity(
+                                Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                                    data = Uri.parse("package:$packageName")
+                                },
+                            )
+                        }
                         result.success(null)
                     }
                     "openAppSettings" -> {

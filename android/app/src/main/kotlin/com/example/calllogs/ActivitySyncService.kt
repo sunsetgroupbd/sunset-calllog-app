@@ -1,14 +1,10 @@
 package com.example.calllogs
 
 import android.Manifest
-import android.app.AppOpsManager
-import android.app.usage.UsageEvents
-import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.database.Cursor
 import android.os.Build
-import android.os.Process
 import android.provider.CallLog
 import android.telephony.SubscriptionManager
 import org.json.JSONArray
@@ -17,9 +13,6 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.text.SimpleDateFormat
-import java.time.Instant
-import java.time.LocalDate
-import java.time.ZoneId
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
@@ -31,7 +24,6 @@ internal object ActivitySyncService {
     private const val PREFS_NAME = "sunset_activity"
     private const val API_TIMEOUT_MS = 30_000
     private const val MAX_CALL_AGE_MS = 400L * 24 * 60 * 60 * 1000
-    private val zone = ZoneId.of("Asia/Dhaka")
 
     class ApiException(
         message: String,
@@ -112,28 +104,15 @@ internal object ActivitySyncService {
         }
     }
 
-    fun usageAccessPermission(context: Context): Boolean {
-        val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
-        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            appOps.unsafeCheckOpNoThrow(
-                AppOpsManager.OPSTR_GET_USAGE_STATS,
-                Process.myUid(),
-                context.packageName,
-            )
-        } else {
-            @Suppress("DEPRECATION")
-            appOps.checkOpNoThrow(
-                AppOpsManager.OPSTR_GET_USAGE_STATS,
-                Process.myUid(),
-                context.packageName,
-            )
-        }
-        return mode == AppOpsManager.MODE_ALLOWED
-    }
+    fun batteryOptimizationIgnored(context: Context): Boolean =
+        (context.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager)
+            .isIgnoringBatteryOptimizations(context.packageName)
 
     fun status(context: Context): Map<String, Any?> {
         val prefs = preferences(context)
-        val counts = ActivitySyncDatabase(context).use { it.counts() }
+        val (counts, callsToday) = ActivitySyncDatabase(context).use {
+            it.counts() to it.countOnDate(nowIso().take(10))
+        }
         return mapOf(
             "deviceId" to deviceId(context),
             "simNumber" to companySim(context),
@@ -150,12 +129,12 @@ internal object ActivitySyncService {
             "lastError" to prefs.getString("last_error", null),
             "lastSyncWarning" to prefs.getString("last_sync_warning", null),
             "lastCallSyncAt" to prefs.getString("last_call_sync_at", null),
-            "lastUsageSyncAt" to prefs.getString("last_usage_sync_at", null),
+            "callsToday" to callsToday,
             "pendingCalls" to (counts["pending"] ?: 0),
             "syncedCalls" to (counts["synced"] ?: 0),
             "rejectedCalls" to (counts["rejected"] ?: 0),
             "callLogPermission" to callLogPermission(context),
-            "usageAccessPermission" to usageAccessPermission(context),
+            "batteryOptimizationIgnored" to batteryOptimizationIgnored(context),
         )
     }
 
@@ -187,10 +166,6 @@ internal object ActivitySyncService {
             callWarning = collectCompanyCalls(context, simNumber).warning
         }
         uploadPendingCalls(context)
-
-        if (usageAccessPermission(context)) {
-            uploadUsage(context, simNumber)
-        }
 
         val prefs = preferences(context)
         prefs.edit()
@@ -236,7 +211,6 @@ internal object ActivitySyncService {
             .putString("connection_message", message)
             .putString("last_error", "")
             .putString("last_call_sync_at", response.optString("last_call_sync_at"))
-            .putString("last_usage_sync_at", response.optString("last_usage_sync_at"))
             .apply()
     }
 
@@ -405,172 +379,9 @@ internal object ActivitySyncService {
         }
     }
 
-    private fun uploadUsage(context: Context, simNumber: String) {
-        val usageDays = buildUsageDays(context)
-        val payload = JSONObject()
-            .put("device_id", deviceId(context))
-            .put("sim_number", simNumber)
-            .put("permissions", permissionJson(context))
-            .put("days", usageDays)
-        val response = post(context, "/usage/sync", payload)
-        val rejected = response.optJSONArray("rejected")
-        if (rejected != null && rejected.length() > 0) {
-            throw ApiException(
-                "The server rejected ${rejected.length()} app-usage record(s).",
-                false,
-            )
-        }
-        preferences(context).edit().putString("last_usage_sync_at", nowIso()).apply()
-    }
-
-    private fun buildUsageDays(context: Context): JSONArray {
-        val manager = context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
-        val today = LocalDate.now(zone)
-        val dates = listOf(today.minusDays(1), today)
-        val rangeStart = dates.first().atStartOfDay(zone).toInstant().toEpochMilli()
-        val rangeEnd = System.currentTimeMillis()
-        val launcherPackage = context.packageManager.resolveActivity(
-            android.content.Intent(android.content.Intent.ACTION_MAIN).addCategory(
-                android.content.Intent.CATEGORY_HOME,
-            ),
-            PackageManager.MATCH_DEFAULT_ONLY,
-        )?.activityInfo?.packageName
-
-        val intervals = mutableMapOf<String, MutableList<Pair<Long, Long>>>()
-        var foregroundPackage: String? = null
-        var foregroundSince: Long? = null
-        val useActivityEvents = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
-        val events = manager.queryEvents(rangeStart, rangeEnd)
-        val event = UsageEvents.Event()
-        while (events.hasNextEvent()) {
-            events.getNextEvent(event)
-            val packageName = event.packageName ?: continue
-            if (
-                packageName == context.packageName ||
-                packageName == launcherPackage ||
-                packageName == "com.whatsapp" ||
-                packageName == "com.whatsapp.w4b"
-            ) {
-                continue
-            }
-            val isResume = if (useActivityEvents) {
-                event.eventType == UsageEvents.Event.ACTIVITY_RESUMED
-            } else {
-                event.eventType == UsageEvents.Event.MOVE_TO_FOREGROUND
-            }
-            val isPause = if (useActivityEvents) {
-                event.eventType == UsageEvents.Event.ACTIVITY_PAUSED
-            } else {
-                event.eventType == UsageEvents.Event.MOVE_TO_BACKGROUND
-            }
-            if (isResume) {
-                if (foregroundPackage != packageName) {
-                    foregroundPackage?.let { previousPackage ->
-                        foregroundSince?.let { start ->
-                            if (event.timeStamp > start) {
-                                intervals.getOrPut(previousPackage) { mutableListOf() } +=
-                                    start to event.timeStamp
-                            }
-                        }
-                    }
-                    foregroundPackage = packageName
-                    foregroundSince = event.timeStamp
-                }
-            } else if (isPause && foregroundPackage == packageName) {
-                foregroundSince?.let { start ->
-                    if (event.timeStamp > start) {
-                        intervals.getOrPut(packageName) { mutableListOf() } +=
-                            start to event.timeStamp
-                    }
-                }
-                foregroundPackage = null
-                foregroundSince = null
-            }
-        }
-        foregroundPackage?.let { packageName ->
-            foregroundSince?.let { start ->
-                if (rangeEnd > start) {
-                    intervals.getOrPut(packageName) { mutableListOf() } +=
-                        start to rangeEnd
-                }
-            }
-        }
-
-        val appsForDate = dates.associateWith { date ->
-            val start = date.atStartOfDay(zone).toInstant().toEpochMilli()
-            val end = date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
-            val apps = JSONArray()
-            val records = intervals.mapNotNull { (packageName, appIntervals) ->
-                val clipped = appIntervals.mapNotNull { (from, to) ->
-                    val clippedStart = maxOf(from, start)
-                    val clippedEnd = minOf(to, end, rangeEnd)
-                    if (clippedEnd > clippedStart) clippedStart to clippedEnd else null
-                }.sortedBy { it.first }
-                val totalSeconds = clipped.sumOf { (from, to) -> (to - from) / 1000 }
-                if (totalSeconds <= 0) {
-                    null
-                } else {
-                    UsageRecord(
-                        packageName = packageName,
-                        seconds = totalSeconds,
-                        intervals = clipped,
-                    )
-                }
-            }.sortedByDescending { it.seconds }
-
-            if (records.size > 300) {
-                throw ApiException(
-                    "Usage data contains ${records.size} apps for $date; the API limit is 300.",
-                    false,
-                )
-            }
-            for (record in records) {
-                val app = JSONObject()
-                    .put("package", record.packageName)
-                    .put("name", appName(context, record.packageName))
-                    .put("foreground_sec", record.seconds.coerceAtMost(86_400).toInt())
-                val lastUsed = record.intervals.maxOfOrNull { it.second }
-                if (lastUsed != null) app.put("last_used_at", formatLocalIso(lastUsed))
-                if (record.intervals.size <= 500) {
-                    val encodedIntervals = JSONArray()
-                    record.intervals.forEach { (from, to) ->
-                        encodedIntervals.put(
-                            JSONArray()
-                                .put(formatLocalIso(from))
-                                .put(formatLocalIso(to)),
-                        )
-                    }
-                    app.put("intervals", encodedIntervals)
-                }
-                apps.put(app)
-            }
-            JSONObject()
-                .put("date", date.toString())
-                .put("apps", apps)
-        }
-        return JSONArray(dates.map { appsForDate.getValue(it) })
-    }
-
-    private data class UsageRecord(
-        val packageName: String,
-        val seconds: Long,
-        val intervals: List<Pair<Long, Long>>,
-    )
-
-    private fun appName(context: Context, packageName: String): String {
-        return try {
-            context.packageManager.getApplicationLabel(
-                context.packageManager.getApplicationInfo(packageName, 0),
-            ).toString()
-        } catch (_: PackageManager.NameNotFoundException) {
-            packageName
-        }
-    }
-
     private fun permissionJson(context: Context): JSONObject =
         JSONObject()
             .put("call_log", callLogPermission(context))
-            .put("usage_access", usageAccessPermission(context))
 
     private fun post(context: Context, path: String, payload: JSONObject): JSONObject {
         val key = BuildConfig.MOBILE_APP_KEY

@@ -10,7 +10,6 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.Worker
 import androidx.work.WorkerParameters
-import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 internal class ActivitySyncWorker(
@@ -29,19 +28,16 @@ internal class ActivitySyncWorker(
             Result.success()
         } catch (error: Exception) {
             ActivitySyncService.recordFailure(applicationContext, error)
-            if (error is ActivitySyncService.ApiException) {
-                if (error.retryable) Result.retry() else Result.success()
-            } else if (error is IOException) {
-                Result.retry()
-            } else {
-                Result.retry()
-            }
+            // Retry with backoff a few times, then wait for the next trigger.
+            if (runAttemptCount < MAX_ATTEMPTS) Result.retry() else Result.success()
         }
     }
 
     companion object {
         private const val UNIQUE_WORK_NAME = "sunset-hourly-activity-sync"
         private const val UNIQUE_IMMEDIATE_WORK_NAME = "sunset-immediate-activity-sync"
+        private const val UNIQUE_CALL_END_WORK_NAME = "sunset-call-end-sync"
+        private const val MAX_ATTEMPTS = 5
 
         fun schedule(context: Context) {
             val request = PeriodicWorkRequestBuilder<ActivitySyncWorker>(
@@ -66,6 +62,20 @@ internal class ActivitySyncWorker(
             WorkManager.getInstance(context).enqueueUniqueWork(
                 UNIQUE_IMMEDIATE_WORK_NAME,
                 ExistingWorkPolicy.KEEP,
+                request,
+            )
+        }
+
+        fun scheduleAfterCall(context: Context) {
+            // Android writes the call-log row a moment after the call ends.
+            val request = OneTimeWorkRequestBuilder<ActivitySyncWorker>()
+                .setInitialDelay(15, TimeUnit.SECONDS)
+                .setConstraints(networkConstraints())
+                .build()
+
+            WorkManager.getInstance(context).enqueueUniqueWork(
+                UNIQUE_CALL_END_WORK_NAME,
+                ExistingWorkPolicy.APPEND_OR_REPLACE,
                 request,
             )
         }
