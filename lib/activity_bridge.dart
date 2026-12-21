@@ -98,7 +98,7 @@ class ActivityBridge {
     try {
       final result = await _channel.invokeMapMethod<String, dynamic>('syncNow');
       final Map<String, dynamic> value = result ?? <String, dynamic>{};
-      status.value = value;
+      if (result != null) status.value = value;
       return value;
     } on PlatformException catch (error) {
       final details = error.details;

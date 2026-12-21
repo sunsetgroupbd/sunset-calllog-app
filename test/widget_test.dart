@@ -24,6 +24,9 @@ void main() {
   testWidgets('dashboard reflects linked SIM and call verification warning', (
     tester,
   ) async {
+    tester.view.physicalSize = const Size(800, 2400);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
     final status = {
       'simNumber': '01711000001',
       'matched': true,
@@ -52,7 +55,7 @@ void main() {
     );
     expect(find.text('Not verified'), findsOneWidget);
     expect(find.text('Setup needed'), findsNothing);
-    expect(find.textContaining('1009 call record(s)'), findsOneWidget);
+    expect(find.textContaining('1009 call record(s)'), findsWidgets);
   });
 
   testWidgets('call tab explains reports are admin-only', (tester) async {
@@ -207,9 +210,7 @@ void main() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(activityChannel, (call) async {
           if (call.method == 'getStatus') {
-            return {
-              'callLogPermission': callPermissionGranted,
-            };
+            return {'callLogPermission': callPermissionGranted};
           }
           if (call.method == 'requestCallPermission') {
             callPermissionRequests++;
@@ -271,5 +272,29 @@ void main() {
       find.textContaining('Enable Call Log and Phone permissions'),
       findsOneWidget,
     );
+  });
+
+  testWidgets('home sync button runs a sync and reports completion', (
+    tester,
+  ) async {
+    var syncCount = 0;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(activityChannel, (call) async {
+          if (call.method == 'getStatus') return {'simNumber': ''};
+          if (call.method == 'syncNow') {
+            syncCount++;
+            return {'simNumber': '01711000001', 'callsToday': 3};
+          }
+          return null;
+        });
+
+    await tester.pumpWidget(const CompanyConnectApp());
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('home-sync-now')));
+    await tester.pumpAndSettle();
+
+    expect(syncCount, 1);
+    expect(find.text('Sync complete.'), findsOneWidget);
+    expect(find.text('3'), findsOneWidget);
   });
 }

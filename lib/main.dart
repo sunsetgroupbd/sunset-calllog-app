@@ -104,6 +104,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   bool _automaticPermissionAttempted = false;
   bool _batteryPromptAttempted = false;
   bool _launchInitialized = false;
+  DateTime? _lastAutoSync;
 
   static const _titles = ['Overview', 'Call history', 'Device'];
   static const _pages = [HomeDashboard(), CallHistoryScreen(), DeviceScreen()];
@@ -128,6 +129,27 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     }
   }
 
+  /// Syncs when the app opens or returns to the foreground, at most once
+  /// every two minutes, so employees never have to remember to press Sync.
+  Future<void> _autoSync() async {
+    final status = ActivityBridge.instance.status.value;
+    final ready =
+        (status['simNumber'] as String? ?? '').isNotEmpty &&
+        status['callLogPermission'] != false;
+    final last = _lastAutoSync;
+    if (!ready ||
+        (last != null &&
+            DateTime.now().difference(last) < const Duration(minutes: 2))) {
+      return;
+    }
+    _lastAutoSync = DateTime.now();
+    try {
+      await ActivityBridge.instance.syncNow();
+    } on PlatformException {
+      // The error is shown in the status notifier on the Home screen.
+    }
+  }
+
   Future<void> _initializeConnection() async {
     await ActivityBridge.instance.refresh();
     if ((ActivityBridge.instance.status.value['simNumber'] as String? ?? '')
@@ -136,11 +158,13 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     }
     if (!mounted) return;
     _launchInitialized = true;
+    unawaited(_autoSync());
     await _continueLaunchSetup();
   }
 
   Future<void> _refreshAndContinueSetup() async {
     await ActivityBridge.instance.refresh();
+    unawaited(_autoSync());
     if (_launchInitialized && mounted) {
       await _continueLaunchSetup();
     }
@@ -407,6 +431,8 @@ class HomeDashboard extends StatelessWidget {
               tint: Color(0xFFFFEFED),
               iconColor: Color(0xFFD84C43),
             ),
+            const SizedBox(height: 14),
+            const _SyncNowButton(),
             const SizedBox(height: 22),
             const _SectionHeading(title: 'Device readiness'),
             const SizedBox(height: 12),
@@ -1040,6 +1066,53 @@ class _SyncStatusPanelState extends State<_SyncStatusPanel> {
   }
 }
 
+class _SyncNowButton extends StatefulWidget {
+  const _SyncNowButton();
+
+  @override
+  State<_SyncNowButton> createState() => _SyncNowButtonState();
+}
+
+class _SyncNowButtonState extends State<_SyncNowButton> {
+  bool _syncing = false;
+
+  Future<void> _syncNow() async {
+    setState(() => _syncing = true);
+    String message;
+    try {
+      final status = await ActivityBridge.instance.syncNow();
+      final warning = status['lastSyncWarning'] as String? ?? '';
+      message = warning.isNotEmpty ? warning : 'Sync complete.';
+    } on PlatformException catch (error) {
+      message = error.message ?? 'Sync failed.';
+    }
+    if (!mounted) return;
+    setState(() => _syncing = false);
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FilledButton.icon(
+      key: const ValueKey('home-sync-now'),
+      onPressed: _syncing ? null : _syncNow,
+      icon: _syncing
+          ? const SizedBox(
+              width: 18,
+              height: 18,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: Colors.white,
+              ),
+            )
+          : const Icon(Icons.sync),
+      label: Text(_syncing ? 'Synchronizing…' : 'Sync now'),
+    );
+  }
+}
+
 class _SetupBanner extends StatelessWidget {
   const _SetupBanner({required this.onTap});
 
@@ -1419,7 +1492,8 @@ void _push(BuildContext context, String title) {
   ).push(MaterialPageRoute<void>(builder: (_) => DetailScreen(title: title)));
 }
 
-String _statusTime(Object? value) => value == null || value.toString().isEmpty
+String _statusTime(Object? value) =>
+    value == null || value.toString().isEmpty || value.toString() == 'null'
     ? 'Not synced yet'
     : value.toString();
 

@@ -6,6 +6,8 @@ import android.content.pm.PackageManager
 import android.database.Cursor
 import android.os.Build
 import android.provider.CallLog
+import android.telecom.TelecomManager
+import android.telephony.TelephonyManager
 import android.telephony.SubscriptionManager
 import org.json.JSONArray
 import org.json.JSONObject
@@ -24,6 +26,7 @@ internal object ActivitySyncService {
     private const val PREFS_NAME = "sunset_activity"
     private const val API_TIMEOUT_MS = 30_000
     private const val MAX_CALL_AGE_MS = 400L * 24 * 60 * 60 * 1000
+    private const val ONE_DAY_MS = 24L * 60 * 60 * 1000
 
     class ApiException(
         message: String,
@@ -52,6 +55,7 @@ internal object ActivitySyncService {
         val editor = prefs.edit().putString("sim_number", normalized)
         if (prefs.getString("sim_number", "").orEmpty() != normalized) {
             editor.remove("company_subscription_id")
+                .remove("calls_collected_through")
                 .remove("last_sync_warning")
         }
         editor.apply()
@@ -89,6 +93,7 @@ internal object ActivitySyncService {
         }
         preferences(context).edit()
             .putInt("company_subscription_id", subscriptionId)
+            .remove("calls_collected_through")
             .remove("last_sync_warning")
             .apply()
     }
@@ -184,8 +189,6 @@ internal object ActivitySyncService {
 
     private fun pingApi(context: Context) {
         preferences(context).edit()
-            .remove("matched")
-            .remove("employee_name")
             .putString("connection_message", "Checking company connection…")
             .putString("last_error", "")
             .apply()
@@ -199,7 +202,7 @@ internal object ActivitySyncService {
 
         val response = post(context, "/ping", request)
         val matched = response.optBoolean("matched", false)
-        val employeeName = response.optString("employee_name").takeIf { it.isNotBlank() }
+        val employeeName = response.stringOrNull("employee_name")
         val message = if (matched && employeeName != null) {
             "Connected as $employeeName"
         } else {
@@ -210,7 +213,7 @@ internal object ActivitySyncService {
             .putString("employee_name", employeeName)
             .putString("connection_message", message)
             .putString("last_error", "")
-            .putString("last_call_sync_at", response.optString("last_call_sync_at"))
+            .putString("last_call_sync_at", response.stringOrNull("last_call_sync_at"))
             .apply()
     }
 
@@ -225,7 +228,11 @@ internal object ActivitySyncService {
                 "${countRecentCalls(context)} recent call record(s) could not be linked to an active company SIM. Select the company SIM slot in Settings.",
             )
 
-        val cutoff = System.currentTimeMillis() - MAX_CALL_AGE_MS
+        val collectionStartedAt = System.currentTimeMillis()
+        val maxAge = collectionStartedAt - MAX_CALL_AGE_MS
+        val collectedThrough = preferences(context).getLong("calls_collected_through", 0L)
+        // Re-read one day of overlap; duplicates are ignored by the local queue.
+        val cutoff = maxOf(maxAge, collectedThrough - ONE_DAY_MS)
         val projection = arrayOf(
             CallLog.Calls._ID,
             CallLog.Calls.NUMBER,
@@ -234,10 +241,13 @@ internal object ActivitySyncService {
             CallLog.Calls.DURATION,
             CallLog.Calls.PHONE_ACCOUNT_ID,
         )
+        val companyAccountIds = accountIdsFor(context, companySubscriptionId)
+        val seenAccountIds = linkedSetOf<String>()
         var observedCalls = 0
         var matchedCalls = 0
         var missingAccountIds = 0
         val database = ActivitySyncDatabase(context)
+        try {
         val cursor: Cursor? = context.contentResolver.query(
             CallLog.Calls.CONTENT_URI,
             projection,
@@ -259,7 +269,9 @@ internal object ActivitySyncService {
                     missingAccountIds++
                     continue
                 }
-                if (calls.getString(accountIndex) != companySubscriptionId.toString()) {
+                val callAccountId = calls.getString(accountIndex).orEmpty()
+                if (seenAccountIds.size < 6) seenAccountIds += callAccountId
+                if (callAccountId !in companyAccountIds) {
                     continue
                 }
                 matchedCalls++
@@ -283,17 +295,52 @@ internal object ActivitySyncService {
                 database.insertPendingCall(call)
             }
         } ?: throw IOException("Android did not provide access to the call log.")
-        database.close()
+        } finally {
+            database.close()
+        }
         val warning = when {
             missingAccountIds > 0 ->
                 "$missingAccountIds call record(s) had no SIM identifier and were not uploaded."
-            observedCalls > 0 && matchedCalls == 0 ->
-                "No recent call records matched the selected company SIM slot. Confirm the SIM selection in Settings."
+            observedCalls > 0 && matchedCalls == 0 && collectedThrough == 0L ->
+                "No recent call records matched the selected company SIM slot. Confirm the SIM selection in Settings. " +
+                    "(SIM ids in call log: ${seenAccountIds.joinToString()}; expected: ${companyAccountIds.joinToString()})"
             else -> null
+        }
+        if (warning == null) {
+            preferences(context).edit().putLong("calls_collected_through", collectionStartedAt).apply()
         }
         return CallCollectionResult(warning)
     }
 
+
+    /**
+     * Call-log rows identify the SIM by a phone-account id. Depending on the
+     * phone this is the subscription id, a telecom account-handle id, or the
+     * SIM serial (ICCID), so accept every id that belongs to the chosen SIM.
+     */
+    private fun accountIdsFor(context: Context, subscriptionId: Int): Set<String> {
+        val ids = linkedSetOf(subscriptionId.toString())
+        try {
+            val manager = context.getSystemService(Context.TELEPHONY_SUBSCRIPTION_SERVICE)
+                as SubscriptionManager
+            manager.activeSubscriptionInfoList.orEmpty()
+                .firstOrNull { it.subscriptionId == subscriptionId }
+                ?.iccId?.takeIf { it.isNotBlank() }?.let { ids += it }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val telecom = context.getSystemService(Context.TELECOM_SERVICE) as TelecomManager
+                val telephony = context.getSystemService(Context.TELEPHONY_SERVICE)
+                    as TelephonyManager
+                for (handle in telecom.callCapablePhoneAccounts) {
+                    if (telephony.getSubscriptionId(handle) == subscriptionId) {
+                        ids += handle.id
+                    }
+                }
+            }
+        } catch (_: SecurityException) {
+            // Fall back to the ids gathered so far.
+        }
+        return ids
+    }
     private fun countRecentCalls(context: Context): Int {
         val cutoff = System.currentTimeMillis() - MAX_CALL_AGE_MS
         val cursor = context.contentResolver.query(
@@ -320,6 +367,9 @@ internal object ActivitySyncService {
             .singleOrNull { it.subscriptionId == selectedId }
             ?.subscriptionId
     }
+
+    private fun JSONObject.stringOrNull(key: String): String? =
+        if (isNull(key)) null else optString(key).takeIf { it.isNotBlank() && it != "null" }
 
     private fun normalizeNumber(value: String): String =
         value.filter(Char::isDigit).takeLast(10)
