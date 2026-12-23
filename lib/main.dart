@@ -298,15 +298,6 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
                   _titles[_selectedIndex],
                   style: Theme.of(context).textTheme.titleLarge,
                 ),
-                const Text(
-                  'SUNSET COMPANY DEVICE',
-                  style: TextStyle(
-                    color: _muted,
-                    fontSize: 9,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: 1.2,
-                  ),
-                ),
               ],
             ),
           ],
